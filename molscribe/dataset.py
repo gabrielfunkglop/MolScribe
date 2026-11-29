@@ -16,7 +16,7 @@ from albumentations.pytorch import ToTensorV2
 from .indigo import Indigo
 from .indigo.renderer import IndigoRenderer
 
-from .augment import CropWhite, PadWhite, SaltAndPepperNoise
+from .augment import SafeRotate, CropWhite, PadWhite, SaltAndPepperNoise
 from .utils import FORMAT_INFO
 from .tokenizer import PAD_ID
 from .chemistry import get_num_atoms, normalize_nodes
@@ -36,16 +36,17 @@ INDIGO_COLOR_PROB = 0.2
 def get_transforms(input_size, augment=True, rotate=True, debug=False):
     trans_list = []
     if augment and rotate:
-        trans_list.append(A.SafeRotate(limit=90, border_mode=cv2.BORDER_CONSTANT, value=(255, 255, 255)))
+        trans_list.append(SafeRotate(limit=90, border_mode=cv2.BORDER_CONSTANT, value=(255, 255, 255)))
     trans_list.append(CropWhite(pad=5))
     if augment:
         trans_list += [
-            # NormalizedGridDistortion(num_steps=10, distort_limit=0.3),
             A.CropAndPad(percent=[-0.01, 0.00], keep_size=False, p=0.5),
             PadWhite(pad_ratio=0.4, p=0.2),
-            A.Downscale(scale_min=0.2, scale_max=0.5, interpolation=3),
-            A.Blur(),
-            A.GaussNoise(),
+            # albumentations 1.1.0 defaults, spelled in the 2.x arguments
+            A.Downscale(scale_range=(0.2, 0.5),
+                        interpolation_pair={'downscale': cv2.INTER_AREA, 'upscale': cv2.INTER_AREA}),
+            A.Blur(blur_limit=(3, 7)),
+            A.GaussNoise(std_range=(10 ** 0.5 / 255, 50 ** 0.5 / 255)),  # was var_limit=(10, 50) on 0-255
             SaltAndPepperNoise(num_dots=20, p=0.5)
         ]
     trans_list.append(A.Resize(input_size, input_size))
