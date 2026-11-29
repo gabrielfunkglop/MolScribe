@@ -4,14 +4,11 @@ from typing import List
 import cv2
 import torch
 import numpy as np
-import matplotlib.pyplot as plt
-from matplotlib.backends.backend_agg import FigureCanvasAgg
 
-from .dataset import get_transforms
+from .transforms import InferenceTransform
 from .model import Encoder, Decoder
 from .chemistry import convert_graph_to_smiles
 from .tokenizer import get_tokenizer
-from .utils import module_to_device
 
 
 BOND_TYPES = ["", "single", "double", "triple", "aromatic", "solid wedge", "dashed wedge"]
@@ -24,6 +21,22 @@ def safe_load(module, module_states):
     return
 
 
+def load_checkpoint(path):
+    """Load a MolScribe checkpoint on the CPU.
+
+    The released checkpoints hold only tensors and plain Python values, so they load with
+    ``weights_only=True`` (the PyTorch >= 2.6 default). ``mmap=True`` keeps the optimizer state
+    stored in the file (about two thirds of it) from ever being read into memory.
+    """
+    try:
+        return torch.load(path, map_location='cpu', weights_only=True, mmap=True)
+    except RuntimeError as e:
+        if 'mmap' not in str(e):
+            raise
+        # a legacy (non-zip) checkpoint cannot be memory-mapped
+        return torch.load(path, map_location='cpu', weights_only=True)
+
+
 class MolScribe:
 
     def __init__(self, model_path, device=None, num_workers=1):
@@ -31,22 +44,25 @@ class MolScribe:
         MolScribe Interface
         :param model_path: path of the model checkpoint.
         :param device: torch device, defaults to be CPU.
-        :param multiprocessing_enabled: uses multiprocessing to parallelize parts of the inference when enabled, defaults to False.
+        :param num_workers: processes used for the RDKit post-processing, defaults to 1 (in-process).
         """
-        model_states = torch.load(model_path, map_location=torch.device('cpu'))
+        model_states = load_checkpoint(model_path)
         args = self._get_args(model_states['args'])
+        # The checkpoints store use_checkpoint=True from training; activation checkpointing only
+        # costs time at inference.
+        args.use_checkpoint = False
         if device is None:
             device = torch.device('cpu')
-        self.device = device
+        self.device = torch.device(device)
         self.tokenizer = get_tokenizer(args)
         self.encoder, self.decoder = self._get_model(args, self.tokenizer, self.device, model_states)
-        self.transform = get_transforms(args.input_size, augment=False)
+        self.transform = InferenceTransform(args.input_size)
         self.num_workers = num_workers
 
     def _get_args(self, args_states=None):
         parser = argparse.ArgumentParser()
         # Model
-        parser.add_argument('--encoder', type=str, default='swin_base_patch4_window12_384')
+        parser.add_argument('--encoder', type=str, default='swin_base')
         parser.add_argument('--decoder', type=str, default='transformer')
         parser.add_argument('--trunc_encoder', action='store_true')  # use the hidden states before downsample
         parser.add_argument('--no_pretrained', action='store_true')
@@ -85,8 +101,8 @@ class MolScribe:
         safe_load(decoder, states['decoder'])
         # print(f"Model loaded from {load_path}")
 
-        module_to_device(encoder, device)
-        module_to_device(decoder, device)
+        encoder.to(device)
+        decoder.to(device)
         encoder.eval()
         decoder.eval()
         return encoder, decoder
@@ -98,7 +114,7 @@ class MolScribe:
 
         for idx in range(0, len(input_images), batch_size):
             batch_images = input_images[idx:idx+batch_size]
-            images = [self.transform(image=image, keypoints=[])['image'] for image in batch_images]
+            images = [self.transform(image) for image in batch_images]
             images = torch.stack(images, dim=0).to(device)
             with torch.no_grad():
                 features, hiddens = self.encoder(images)
@@ -163,6 +179,11 @@ class MolScribe:
             [image_file], return_atoms_bonds=return_atoms_bonds, return_confidence=return_confidence)[0]
 
     def draw_prediction(self, prediction, image, notebook=False):
+        try:
+            import matplotlib.pyplot as plt
+            from matplotlib.backends.backend_agg import FigureCanvasAgg
+        except ImportError as e:
+            raise ImportError("draw_prediction needs matplotlib: pip install 'MolScribe[draw]'") from e
         if "atoms" not in prediction or "bonds" not in prediction:
             raise ValueError("atoms and bonds information are not provided.")
         h, w, _ = image.shape

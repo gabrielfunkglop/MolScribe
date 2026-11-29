@@ -20,7 +20,7 @@ from molscribe.dataset import TrainDataset, AuxTrainDataset, bms_collate
 from molscribe.model import Encoder, Decoder
 from molscribe.loss import Criterion
 from molscribe.utils import seed_torch, save_args, init_summary_writer, LossMeter, AverageMeter, asMinutes, timeSince, \
-    print_rank_0, format_df, module_to_device
+    print_rank_0, format_df
 from molscribe.chemistry import convert_graph_to_smiles, postprocess_smiles, keep_main_molecule
 from molscribe.tokenizer import get_tokenizer
 from evaluate import SmilesEvaluator
@@ -123,7 +123,7 @@ def load_states(args, load_path):
     else:
         path = os.path.join(load_path, f'{args.encoder}_{args.decoder}_{args.load_ckpt}.pth')
     print_rank_0('Load ' + path)
-    states = torch.load(path, map_location=torch.device('cpu'))
+    states = torch.load(path, map_location=torch.device('cpu'), weights_only=False)
     return states
 
 
@@ -150,8 +150,8 @@ def get_model(args, tokenizer, device, load_path=None):
         safe_load(encoder, states['encoder'])
         safe_load(decoder, states['decoder'])
         # print_rank_0(f"Model loaded from {load_path}")
-    module_to_device(encoder, device)
-    module_to_device(decoder, device)
+    encoder.to(device)
+    decoder.to(device)
 
     if args.local_rank != -1:
         encoder = DDP(encoder, device_ids=[args.local_rank], output_device=args.local_rank)
