@@ -200,7 +200,13 @@ class TransformerDecoderAR(TransformerDecoderBase):
                 label = labels[:, step].view(-1, 1, 1)
                 mask = label.eq(MASK_ID).long()
                 tgt = tgt * mask + label * (1 - mask)
-            tgt_emb, tgt_pad_mask = self.dec_embedding(tgt)
+            # PositionalEncoding adds pe[i] along dim 0, which is the batch dim of this (b, 1, 1) input:
+            # upstream gave sequence i of a batch pe[i] (and a different one whenever finished sequences
+            # were dropped), so a prediction depended on where its image sat in the batch. Embedding the
+            # batch as a single row gives every sequence pe[0], which is what batch_size=1 always did.
+            # (From mr-racer/molscribe-custom.)
+            tgt_pad_mask = tgt.data.eq(self.embeddings.word_padding_idx).transpose(1, 2)
+            tgt_emb = self.embeddings(tgt.transpose(0, 1)).transpose(0, 1)
             dec_out, dec_attn, *_ = self.decoder(tgt_emb=tgt_emb, memory_bank=memory_bank,
                                                  tgt_pad_mask=tgt_pad_mask, step=step)
 
