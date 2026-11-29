@@ -10,3 +10,7 @@ tmp/
 **/checkpoints/
 *.png
 **/.DS_Store
+*.egg-info/
+build/
+dist/
+.pytest_cache/
