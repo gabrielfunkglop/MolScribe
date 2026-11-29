@@ -4,8 +4,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-import timm
-
 from .utils import FORMAT_INFO, to_device
 from .tokenizer import SOS_ID, EOS_ID, PAD_ID, MASK_ID
 from .inference import GreedySearch, BeamSearch
@@ -13,25 +11,24 @@ from .transformer import TransformerDecoder, Embeddings
 from .transformer.swin_transformer import create_swin_model
 
 
-# Map shorthand swin names to full names for backward compatibility
-_SWIN_NAME_MAP = {
-    'swin_tiny': 'swin_tiny_patch4_window7_224',
-    'swin_small': 'swin_small_patch4_window7_224',
-    'swin_base': 'swin_base_patch4_window12_384',
-    'swin_large': 'swin_large_patch4_window12_384',
-}
+def _create_timm_model(model_name, pretrained):
+    # Only the resnet / efficientnet encoders come from timm; the Swin encoder of the released
+    # checkpoints is defined in molscribe.transformer and needs no timm.
+    try:
+        import timm
+    except ImportError as e:
+        raise ImportError(f"encoder {model_name!r} needs timm: pip install 'MolScribe[train]'") from e
+    return timm.create_model(model_name, pretrained=pretrained)
 
 
 class Encoder(nn.Module):
     def __init__(self, args, pretrained=False):
         super().__init__()
         model_name = args.encoder
-        if model_name in _SWIN_NAME_MAP:
-            model_name = _SWIN_NAME_MAP[model_name]
         self.model_name = model_name
         if model_name.startswith('resnet'):
             self.model_type = 'resnet'
-            self.cnn = timm.create_model(model_name, pretrained=pretrained)
+            self.cnn = _create_timm_model(model_name, pretrained)
             self.n_features = self.cnn.num_features  # encoder_dim
             self.cnn.global_pool = nn.Identity()
             self.cnn.fc = nn.Identity()
@@ -43,12 +40,12 @@ class Encoder(nn.Module):
             self.transformer.head = nn.Identity()
         elif 'efficientnet' in model_name:
             self.model_type = 'efficientnet'
-            self.cnn = timm.create_model(model_name, pretrained=pretrained)
+            self.cnn = _create_timm_model(model_name, pretrained)
             self.n_features = self.cnn.num_features
             self.cnn.global_pool = nn.Identity()
             self.cnn.classifier = nn.Identity()
         else:
-            raise NotImplemented
+            raise NotImplementedError(model_name)
 
     def swin_forward(self, transformer, x):
         x, H, W = transformer.patch_embed(x)
@@ -58,8 +55,8 @@ class Encoder(nn.Module):
 
         def layer_forward(layer, x, H, W, hiddens):
             for blk in layer.blocks:
-                if not torch.jit.is_scripting() and layer.use_checkpoint:
-                    x = torch.utils.checkpoint.checkpoint(blk, x, H, W)
+                if not torch.jit.is_scripting() and layer.use_checkpoint and torch.is_grad_enabled():
+                    x = torch.utils.checkpoint.checkpoint(blk, x, H, W, use_reentrant=False)
                 else:
                     x = blk(x, H, W)
             B, L, C = x.shape
@@ -86,7 +83,7 @@ class Encoder(nn.Module):
             else:
                 features, hiddens = self.transformer(x)
         else:
-            raise NotImplemented
+            raise NotImplementedError
         return features, hiddens
 
 
@@ -346,7 +343,7 @@ class Decoder(nn.Module):
                     dec_out = results['chartok_coords'][2]
                     predictions = self.decoder['edges'](dec_out, indices=refs['atom_indices'][0])
                 else:
-                    raise NotImplemented
+                    raise NotImplementedError
                 targets = {'edges': refs['edges']}
                 if 'coords' in predictions:
                     targets['coords'] = refs['coords']
@@ -389,7 +386,7 @@ class Decoder(nn.Module):
                 elif 'chartok_coords' in results:
                     atom_format = 'chartok_coords'
                 else:
-                    raise NotImplemented
+                    raise NotImplementedError
                 dec_out = results[atom_format][3]  # batch x n_best x len x dim
                 for i in range(len(dec_out)):
                     hidden = dec_out[i][0].unsqueeze(0)  # 1 * len * dim

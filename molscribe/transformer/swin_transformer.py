@@ -227,7 +227,7 @@ class WindowAttention(nn.Module):
         # get pair-wise relative position index for each token inside the window
         coords_h = torch.arange(self.window_size[0])
         coords_w = torch.arange(self.window_size[1])
-        coords = torch.stack(torch.meshgrid([coords_h, coords_w]))  # 2, Wh, Ww
+        coords = torch.stack(torch.meshgrid([coords_h, coords_w], indexing='ij'))  # 2, Wh, Ww
         coords_flatten = torch.flatten(coords, 1)  # 2, Wh*Ww
         relative_coords = coords_flatten[:, :, None] - coords_flatten[:, None, :]  # 2, Wh*Ww, Wh*Ww
         relative_coords = relative_coords.permute(1, 2, 0).contiguous()  # Wh*Ww, Wh*Ww, 2
@@ -491,8 +491,8 @@ class BasicLayer(nn.Module):
 
     def forward(self, x, H, W, hiddens):
         for blk in self.blocks:
-            if not torch.jit.is_scripting() and self.use_checkpoint:
-                x = checkpoint.checkpoint(blk, x, H, W)
+            if not torch.jit.is_scripting() and self.use_checkpoint and torch.is_grad_enabled():
+                x = checkpoint.checkpoint(blk, x, H, W, use_reentrant=False)
             else:
                 x = blk(x, H, W)
         hiddens.append(x)
@@ -662,6 +662,13 @@ class SwinTransformer(nn.Module):
     #     return x
 
 
+# The names MolScribe's checkpoints store in args.encoder (registered with timm upstream).
+_SWIN_ALIASES = {
+    'swin_base': 'swin_base_patch4_window12_384',
+    'swin_large': 'swin_large_patch4_window12_384',
+}
+
+
 def create_swin_model(model_name, pretrained=False, strict=True, use_checkpoint=False, **kwargs):
     """Create a Swin Transformer model.
 
@@ -672,6 +679,7 @@ def create_swin_model(model_name, pretrained=False, strict=True, use_checkpoint=
         use_checkpoint: Whether to use gradient checkpointing.
         **kwargs: Additional kwargs passed to SwinTransformer.
     """
+    model_name = _SWIN_ALIASES.get(model_name, model_name)
     if model_name not in _swin_configs:
         raise ValueError(f"Unknown Swin model: {model_name}. Available: {list(_swin_configs.keys())}")
 
@@ -691,15 +699,16 @@ def create_swin_model(model_name, pretrained=False, strict=True, use_checkpoint=
     if pretrained:
         url = cfg.get('url')
         if url:
-            state_dict = torch.hub.load_state_dict_from_url(url, progress=True, check_hash=False)
+            state_dict = torch.hub.load_state_dict_from_url(url, progress=True, check_hash=False,
+                                                            map_location='cpu', weights_only=True)
+            # the Swin release files wrap the weights in {'model': ...}
+            state_dict = state_dict.get('model', state_dict)
             # Filter out keys that don't match (e.g. head for classification)
             model_state = model.state_dict()
             filtered_state = {k: v for k, v in state_dict.items()
                               if k in model_state and v.shape == model_state[k].shape}
-            if not strict:
-                model.load_state_dict(filtered_state, strict=False)
-            else:
-                model.load_state_dict(filtered_state, strict=False)
+            # always non-strict: the classifier head and the attention masks differ from the release files
+            model.load_state_dict(filtered_state, strict=False)
             _logger.info(f"Loaded pretrained weights for {model_name} from {url}")
         else:
             _logger.warning(f"No pretrained URL for {model_name}, creating from scratch.")

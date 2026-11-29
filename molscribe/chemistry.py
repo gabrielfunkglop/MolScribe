@@ -22,7 +22,7 @@ def is_valid_mol(s, format_='atomtok'):
             s = f"InChI=1S/{s}"
         mol = Chem.MolFromInchi(s)
     else:
-        raise NotImplemented
+        raise NotImplementedError
     return mol is not None
 
 
